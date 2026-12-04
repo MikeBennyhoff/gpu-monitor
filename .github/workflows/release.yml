@@ -1,0 +1,113 @@
+name: release
+
+# Builds the downloadable files from the source in this repository, signs them with Azure Artifact Signing and
+# creates a DRAFT release. It never runs on its own: Actions, release, Run workflow. A draft is visible only to
+# people who can write to this repository; it becomes public when someone chooses Publish release.
+# The job uses the "release" environment, so a reviewer approves each run before anything is signed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, three numbers (no leading v)
+        type: string
+        required: true
+        default: 1.0.0
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version and make the output folder
+        shell: pwsh
+        run: |
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "Give a version like 1.0.0, not '$env:VERSION'." }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out", "$env:RUNNER_TEMP\stage" | Out-Null
+          "OUT=$env:RUNNER_TEMP\out" >> $env:GITHUB_ENV
+          "STAGE=$env:RUNNER_TEMP\stage" >> $env:GITHUB_ENV
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      # No password is stored: GitHub proves to Azure which repository and environment is running.
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Build the app
+        shell: pwsh
+        run: |
+          dotnet publish app/GpuMonitor.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none -p:Version=$env:VERSION -o "$env:STAGE" --nologo
+          if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
+          Copy-Item -LiteralPath 'LICENSE', 'README.md' -Destination $env:STAGE
+          $b = [IO.File]::ReadAllText("$PWD\gpu-top.ps1") -replace "`r?`n", "`r`n"
+          [IO.File]::WriteAllText("$env:STAGE\gpu-top.ps1", $b, [Text.UTF8Encoding]::new($true))
+      - name: Sign the app and the script
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          files: |
+            ${{ env.STAGE }}\GpuMonitor.exe
+            ${{ env.STAGE }}\gpu-top.ps1
+      - name: The signatures verify
+        shell: pwsh
+        run: |
+          $files = @("$env:STAGE\GpuMonitor.exe", "$env:STAGE\gpu-top.ps1")
+          if (-not $files.Count) { throw 'There is nothing to check.' }
+          foreach ($f in $files) {
+            $s = Get-AuthenticodeSignature -LiteralPath $f
+            if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "Not signed and timestamped: $f ($($s.Status))" }
+            "Signed: $(Split-Path -Leaf $f) by $($s.SignerCertificate.Subject)"
+          }
+      - name: Zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "$env:STAGE\*" -DestinationPath "$env:OUT\GpuMonitor-$env:VERSION-win-x64.zip"
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $sums = Get-ChildItem -LiteralPath $env:OUT -File | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name }
+          Set-Content -LiteralPath "$env:OUT\SHA256SUMS.txt" -Value $sums -Encoding ascii
+          $sums
+      - name: Record where the files were built
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/out/*
+      - name: Create the draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
+          $text = @(
+            '## GPU Monitor ' + $env:VERSION,
+            '',
+            '**Signed** by Bennyhoff Products And Services LLC: GpuMonitor.exe and gpu-top.ps1.',
+            '',
+            'The .NET runtime is inside the exe; nothing else needs installing.',
+            '',
+            'Windows may still warn on a new release until enough people have run it. Check a download against SHA256SUMS.txt.',
+            '',
+            "Built by GitHub Actions from commit $env:GITHUB_SHA."
+          )
+          Set-Content -LiteralPath $notes -Value $text -Encoding utf8
+          $assets = @(Get-ChildItem -LiteralPath $env:OUT -File | ForEach-Object FullName)
+          gh release create "v$env:VERSION" @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "GPU Monitor $env:VERSION" --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw 'The draft release was not created.' }
