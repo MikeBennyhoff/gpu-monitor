@@ -97,7 +97,7 @@ jobs:
         run: |
           $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
           $text = @(
-            '## GPU Monitor ' + $env:VERSION,
+            "## GPU Monitor $env:VERSION",
             '',
             '**Signed** by Bennyhoff Products And Services LLC: GpuMonitor.exe and gpu-top.ps1.',
             '',
