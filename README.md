@@ -1,5 +1,10 @@
 # GPU Monitor
 
+**What it does:** A small window that shows what your NVIDIA card is doing and which programs use it.  
+**Who it is for:** People who run AI models on their own Windows PC.  
+**Install:** download the zip from the [Releases page](https://github.com/MikeBennyhoff/gpu-monitor/releases/latest), unzip and run.  
+**More:** [Free tools](https://bps-corp.com/Free/Tools). SQL Server audits, monitoring and AI tools: [Bennyhoff Products and Services](https://bps-corp.com).
+
 A small Windows window that shows what your NVIDIA card is doing, and which programs
 are using it. Useful when you run AI models on your own PC.
 
